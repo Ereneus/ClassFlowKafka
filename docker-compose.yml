@@ -7,15 +7,15 @@
 #   kafka-init     contenedor de un solo uso que crea/ajusta los topicos (kafka/create-topics.sh)
 #   kafka-ui       consola web para administrar brokers, topicos y consumer groups
 #
-# Uso (la red se crea una sola vez por host):
-#   docker network create classflow-back-net
+# Despliegue: este stack corre solo en su propia instancia EC2 (classflow-kafka).
+#   cp .env.example .env   # KAFKA_EXTERNAL_HOST = IP privada de esta instancia
 #   docker compose up -d
-# Los microservicios de ClassFlowBack se conectan por la red classflow-back-net
-# a kafka-1:29092,kafka-2:29092,kafka-3:29092.
+# Los microservicios de ClassFlowBack corren en otra instancia (classflow-back) y se
+# conectan por la VPC a <IP_PRIVADA_KAFKA>:9092,<IP_PRIVADA_KAFKA>:9093,<IP_PRIVADA_KAFKA>:9094.
 #
 # Listeners de cada broker:
-#   INTERNAL  kafka-N:29092         trafico entre brokers y desde los microservicios (red Docker)
-#   EXTERNAL  ${KAFKA_EXTERNAL_HOST}:909N  acceso desde el host (IDE, pruebas locales)
+#   INTERNAL  kafka-N:29092                 trafico entre brokers, kafka-init y kafka-ui (red Docker local)
+#   EXTERNAL  ${KAFKA_EXTERNAL_HOST}:909N   clientes fuera de esta instancia (microservicios del backend)
 # =============================================================================
 
 x-kafka-broker: &kafka-broker
@@ -29,7 +29,7 @@ x-kafka-broker: &kafka-broker
     zookeeper-3:
       condition: service_healthy
   networks:
-    - classflow-back-net
+    - classflow-kafka-net
 
 x-zookeeper-node: &zookeeper-node
   image: confluentinc/cp-zookeeper:7.7.1
@@ -42,7 +42,7 @@ x-zookeeper-node: &zookeeper-node
     retries: 12
     start_period: 15s
   networks:
-    - classflow-back-net
+    - classflow-kafka-net
 
 x-zookeeper-common-env: &zookeeper-common-env
   ZOOKEEPER_CLIENT_PORT: 2181
@@ -116,7 +116,7 @@ services:
       KAFKA_BROKER_ID: 1
       KAFKA_BROKER_RACK: rack-1
       KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-1:29092,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:9092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-1:29092,EXTERNAL://${KAFKA_EXTERNAL_HOST:?Definir KAFKA_EXTERNAL_HOST en .env (IP privada de la instancia Kafka)}:9092
     volumes:
       - kafka-1-data:/var/lib/kafka/data
     healthcheck:
@@ -136,7 +136,7 @@ services:
       KAFKA_BROKER_ID: 2
       KAFKA_BROKER_RACK: rack-2
       KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9093
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-2:29092,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-2:29092,EXTERNAL://${KAFKA_EXTERNAL_HOST:?Definir KAFKA_EXTERNAL_HOST en .env (IP privada de la instancia Kafka)}:9093
     volumes:
       - kafka-2-data:/var/lib/kafka/data
     healthcheck:
@@ -156,7 +156,7 @@ services:
       KAFKA_BROKER_ID: 3
       KAFKA_BROKER_RACK: rack-3
       KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9094
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-3:29092,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:9094
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-3:29092,EXTERNAL://${KAFKA_EXTERNAL_HOST:?Definir KAFKA_EXTERNAL_HOST en .env (IP privada de la instancia Kafka)}:9094
     volumes:
       - kafka-3-data:/var/lib/kafka/data
     healthcheck:
@@ -184,7 +184,7 @@ services:
       - ./kafka/create-topics.sh:/scripts/create-topics.sh:ro
     entrypoint: ["bash", "/scripts/create-topics.sh"]
     networks:
-      - classflow-back-net
+      - classflow-kafka-net
 
   # Consola web: http://<host>:8090 (usuario/clave KAFKA_UI_USER / KAFKA_UI_PASSWORD).
   kafka-ui:
@@ -209,14 +209,13 @@ services:
       SPRING_SECURITY_USER_NAME: ${KAFKA_UI_USER:-admin}
       SPRING_SECURITY_USER_PASSWORD: ${KAFKA_UI_PASSWORD:?Definir KAFKA_UI_PASSWORD en .env}
     networks:
-      - classflow-back-net
+      - classflow-kafka-net
 
 networks:
-  # Red compartida con el backend (ClassFlowBack) y RabbitMQ (ClassFlowRabbitMQ).
-  # Crearla una vez por host: docker network create classflow-back-net
-  classflow-back-net:
-    name: classflow-back-net
-    external: true
+  # Red local de esta instancia: solo la usan Zookeeper, los brokers, kafka-init y kafka-ui.
+  # El backend vive en otra instancia y entra por el listener EXTERNAL (puertos 9092-9094).
+  classflow-kafka-net:
+    name: classflow-kafka-net
 
 volumes:
   zookeeper-1-data:

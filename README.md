@@ -7,7 +7,7 @@ Los productores y consumidores están en el repositorio del backend ([ClassFlowB
 ## Arquitectura
 
 ```
-                 ┌──────────── classflow-back-net (red Docker compartida) ────────────┐
+                 ┌──────── EC2 classflow-kafka · red Docker classflow-kafka-net ───────┐
  zookeeper-1 ─┐  │                                                                     │
  zookeeper-2 ─┼─ ensemble (quorum 2 de 3) ── metadatos, elección del controller         │
  zookeeper-3 ─┘  │                                                                     │
@@ -17,7 +17,8 @@ Los productores y consumidores están en el repositorio del backend ([ClassFlowB
                  │  kafka-init → crea/ajusta los tópicos (kafka/create-topics.sh)       │
                  │  kafka-ui   → http://<host>:8090                                     │
                  └─────────────────────────────────────────────────────────────────────┘
-        ms-academic, ms-assistance (productores) · ms-notification, ms-analytics (consumidores)
+                         ▲ <IP privada>:9092 / 9093 / 9094 (VPC)
+        EC2 classflow-back: ms-academic, ms-assistance (productores) · ms-notification, ms-analytics (consumidores)
 ```
 
 | Componente | Imagen | Rol |
@@ -36,8 +37,10 @@ Los productores y consumidores están en el repositorio del backend ([ClassFlowB
 
 | Listener | Dirección | Uso |
 |---|---|---|
-| `INTERNAL` | `kafka-N:29092` | Tráfico entre brokers y desde los microservicios (red Docker) |
-| `EXTERNAL` | `${KAFKA_EXTERNAL_HOST}:9092 / 9093 / 9094` | Acceso desde el host (IDE, pruebas locales) |
+| `INTERNAL` | `kafka-N:29092` | Tráfico entre brokers, `kafka-init` y Kafka UI (red Docker local de la instancia) |
+| `EXTERNAL` | `${KAFKA_EXTERNAL_HOST}:9092 / 9093 / 9094` | Microservicios del backend, que corren en otra instancia de la VPC |
+
+Un cliente se conecta a cualquier broker (*bootstrap*) y recibe la dirección anunciada de todos. Por eso `KAFKA_EXTERNAL_HOST` debe ser la **IP privada** de esta instancia: es la dirección que el backend puede alcanzar dentro de la VPC.
 
 ## Tópicos
 
@@ -65,8 +68,7 @@ Cada grupo recibe todos los eventos con su propio offset.
 Requisitos: Docker con Docker Compose v2.
 
 ```bash
-cp .env.example .env                              # y completar KAFKA_UI_PASSWORD
-docker network create classflow-back-net          # una vez por host (compartida con backend y RabbitMQ)
+cp .env.example .env                              # KAFKA_EXTERNAL_HOST y KAFKA_UI_PASSWORD
 docker compose up -d
 docker compose ps                                  # 3 zookeeper, 3 kafka, kafka-ui (kafka-init termina con exit 0)
 ```
@@ -75,12 +77,24 @@ Variables de `.env`:
 
 | Variable | Descripción |
 |---|---|
-| `KAFKA_EXTERNAL_HOST` | Host con el que los brokers se anuncian fuera de Docker. Local: `localhost`; en EC2: IP pública o DNS de la instancia. |
+| `KAFKA_EXTERNAL_HOST` | Dirección con la que los brokers se anuncian a los clientes. En EC2: **IP privada** de esta instancia (`hostname -I`). Local con Docker Desktop: `host.docker.internal`. |
 | `KAFKA_UI_USER` / `KAFKA_UI_PASSWORD` | Login de Kafka UI. Generar la clave con `openssl rand -hex 16`. |
 
 Orden recomendado: 1) esta plataforma, 2) [ClassFlowRabbitMQ](https://github.com/Ereneus/ClassFlowRabbitMQ), 3) el backend. Los microservicios reintentan la conexión, así que el orden no es obligatorio.
 
-**En AWS EC2:** abrir en el Security Group el puerto `8090` (Kafka UI) solo para la IP del administrador. Los puertos `9092-9094` solo hacen falta para conectarse desde fuera de la instancia; los microservicios usan la red interna.
+### Despliegue en AWS EC2 (instancia propia)
+
+La plataforma corre sola en la instancia `classflow-kafka` (t3.large recomendado: 3 Zookeeper + 3 brokers + Kafka UI usan ~4 GiB). El backend está en `classflow-back` y RabbitMQ en `classflow-rabbitmq`, las tres en la misma VPC.
+
+| Puerto | Origen permitido (Security Group `classflow-kafka-sg`) | Uso |
+|---|---|---|
+| `9092-9094` | Security Group del backend (`classflow-back-sg`) | Productores, consumidores y `ms-kafka-admin` |
+| `8090` | IP del administrador | Kafka UI |
+| `22` | IP del administrador | SSH |
+
+Zookeeper (`2181`) y el listener `INTERNAL` (`29092`) no se publican: quedan dentro de la red Docker de la instancia.
+
+En el backend se configura `KAFKA_BOOTSTRAP_SERVERS=<IP privada>:9092,<IP privada>:9093,<IP privada>:9094`.
 
 ## Supervisión y administración
 
@@ -107,7 +121,7 @@ Lo mismo se ve en Kafka UI (`http://<host>:8090`): **Brokers**, **Topics → Par
 
 - **Caída de un broker:** `docker compose stop kafka-2`. Kafka elige nuevos líderes para sus particiones y el ISR baja a 2. Productores y consumidores siguen operando. Con `docker compose start kafka-2` la réplica se pone al día y vuelve al ISR.
 - **Caída de un Zookeeper:** `docker compose stop zookeeper-3`. Los otros 2 mantienen el quorum. Si el detenido era el líder, se elige otro.
-- **Consumidor detenido:** detener `ms-analytics` en el backend. En **Consumers** el lag del grupo `classflow-analytics` crece. Al reiniciarlo se pone al día sin perder eventos.
+- **Consumidor detenido:** detener `ms-analytics` en la instancia del backend. En **Consumers** el lag del grupo `classflow-analytics` crece. Al reiniciarlo se pone al día sin perder eventos.
 
 ## Estructura
 
